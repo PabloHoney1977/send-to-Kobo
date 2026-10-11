@@ -19,21 +19,28 @@ def cmd_convert(args):
 
     print(f"Fetching: {args.url}")
     try:
-        html, final_url, session = converter.fetch_page(args.url)
+        response, session = converter.fetch_response(args.url)
     except Exception as e:
         print(f"Error fetching page: {e}")
         sys.exit(1)
 
-    print("Extracting article content...")
-    title, content_html = converter.extract_content(html, final_url)
-    print(f"Title: {title}")
+    if converter.is_pdf(response):
+        # Kobo reads PDFs natively, so upload the original rather than converting.
+        epub_path = converter.save_pdf(response, args.output)
+        size_kb = epub_path.stat().st_size // 1024
+        print(f"PDF saved: {epub_path}  ({size_kb} KB)")
+    else:
+        html, final_url = response.text, response.url
+        print("Extracting article content...")
+        title, content_html = converter.extract_content(html, final_url)
+        print(f"Title: {title}")
 
-    epub_path = Path(args.output) if args.output else Path(converter.sanitize_filename(title) + ".epub")
+        epub_path = Path(args.output) if args.output else Path(converter.sanitize_filename(title) + ".epub")
 
-    print("Creating EPUB (downloading images)...")
-    n_images = converter.create_epub(title, content_html, final_url, session, epub_path)
-    size_kb = epub_path.stat().st_size // 1024
-    print(f"EPUB saved: {epub_path}  ({size_kb} KB, {n_images} image(s))")
+        print("Creating EPUB (downloading images)...")
+        n_images = converter.create_epub(title, content_html, final_url, session, epub_path)
+        size_kb = epub_path.stat().st_size // 1024
+        print(f"EPUB saved: {epub_path}  ({size_kb} KB, {n_images} image(s))")
 
     if args.no_upload:
         return

@@ -6,7 +6,7 @@ import os
 import re
 import uuid
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -112,7 +112,8 @@ def save_config(config):
 # Fetch
 # ---------------------------------------------------------------------------
 
-def fetch_page(url):
+def fetch_response(url):
+    """GET the URL and return (response, session) without assuming it's HTML."""
     session = requests.Session()
     # Set headers on the SESSION so they persist to every request, including the
     # image downloads in _download_image. Wikimedia (upload.wikimedia.org) returns
@@ -129,7 +130,38 @@ def fetch_page(url):
     })
     response = session.get(url, timeout=30, allow_redirects=True)
     response.raise_for_status()
+    return response, session
+
+
+def fetch_page(url):
+    response, session = fetch_response(url)
     return response.text, response.url, session
+
+
+def is_pdf(response):
+    """True if the response is a PDF (by Content-Type or the %PDF magic bytes).
+
+    PDFs must not go through the HTML pipeline: decoding their binary body as
+    text and feeding it to lxml fails with "All strings must be XML compatible".
+    """
+    content_type = response.headers.get("Content-Type", "").lower()
+    return "application/pdf" in content_type or response.content[:5] == b"%PDF-"
+
+
+def pdf_filename(response):
+    """Pick a filename for a downloaded PDF from Content-Disposition or the URL."""
+    disposition = response.headers.get("Content-Disposition", "")
+    match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?', disposition, re.I)
+    name = match.group(1) if match else unquote(urlparse(response.url).path.rsplit("/", 1)[-1])
+    stem = sanitize_filename(Path(name).stem) if name else "document"
+    return stem + ".pdf"
+
+
+def save_pdf(response, output_path=None):
+    """Write a PDF response to disk unchanged (Kobo reads PDFs natively)."""
+    pdf_path = Path(output_path) if output_path else Path(pdf_filename(response))
+    pdf_path.write_bytes(response.content)
+    return pdf_path
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +420,10 @@ def _recover_images(original_html, base_url, session, book, seen_urls=None):
     return (gallery, n) if n > 0 else (None, 0)
 
 
+# Characters XML 1.0 forbids; a single stray one makes lxml reject the chapter.
+_XML_ILLEGAL_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
 def create_epub(title, content_html, source_url, session, output_path, original_html=None):
     book = epub.EpubBook()
     book.set_identifier(str(uuid.uuid4()))
@@ -467,6 +503,8 @@ def create_epub(title, content_html, source_url, session, output_path, original_
         "</body></html>"
     )
 
+    chapter_html = _XML_ILLEGAL_CHARS.sub("", chapter_html)
+
     chapter = epub.EpubHtml(title=title, file_name="article.xhtml", lang="en")
     chapter.content = chapter_html.encode("utf-8")
     chapter.add_item(style)
@@ -535,11 +573,12 @@ def get_drive_service(credentials_path=None):
 
 def upload_to_drive(service, file_path, folder_id=None):
     file_name = Path(file_path).name
-    metadata = {"name": file_name, "mimeType": "application/epub+zip"}
+    mimetype = "application/pdf" if file_name.lower().endswith(".pdf") else "application/epub+zip"
+    metadata = {"name": file_name, "mimeType": mimetype}
     if folder_id:
         metadata["parents"] = [folder_id]
 
-    media = MediaFileUpload(str(file_path), mimetype="application/epub+zip", resumable=True)
+    media = MediaFileUpload(str(file_path), mimetype=mimetype, resumable=True)
     result = service.files().create(
         body=metadata,
         media_body=media,
@@ -553,20 +592,29 @@ def upload_to_drive(service, file_path, folder_id=None):
 # ---------------------------------------------------------------------------
 
 def convert_and_upload(url, folder_id=None, output_path=None, credentials_path=None):
-    """Fetch URL, create EPUB, upload to Drive. Returns dict with job details."""
-    html, final_url, session = fetch_page(url)
-    title, content_html = extract_content(html, final_url)
+    """Fetch URL, create EPUB (or pass a PDF through), upload to Drive.
 
-    epub_path = Path(output_path) if output_path else Path(sanitize_filename(title) + ".epub")
-    n_images = create_epub(title, content_html, final_url, session, epub_path, original_html=html)
-    size_kb = epub_path.stat().st_size // 1024
+    Returns dict with job details.
+    """
+    response, session = fetch_response(url)
+
+    if is_pdf(response):
+        out_path = save_pdf(response, output_path)
+        title = out_path.stem
+        n_images = 0
+    else:
+        html, final_url = response.text, response.url
+        title, content_html = extract_content(html, final_url)
+        out_path = Path(output_path) if output_path else Path(sanitize_filename(title) + ".epub")
+        n_images = create_epub(title, content_html, final_url, session, out_path, original_html=html)
+    size_kb = out_path.stat().st_size // 1024
 
     service = get_drive_service(credentials_path)
-    result = upload_to_drive(service, epub_path, folder_id)
+    result = upload_to_drive(service, out_path, folder_id)
 
     return {
         "title": title,
-        "epub_path": str(epub_path),
+        "epub_path": str(out_path),
         "size_kb": size_kb,
         "n_images": n_images,
         "drive_id": result["id"],
