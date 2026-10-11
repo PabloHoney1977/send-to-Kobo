@@ -25,10 +25,10 @@ def cmd_convert(args):
         sys.exit(1)
 
     if converter.is_pdf(response):
-        # Kobo reads PDFs natively, so upload the original rather than converting.
-        epub_path = converter.save_pdf(response, args.output)
+        print("Converting PDF to reflowable EPUB...")
+        title, epub_path, n_images = converter.convert_pdf(response, args.output)
         size_kb = epub_path.stat().st_size // 1024
-        print(f"PDF saved: {epub_path}  ({size_kb} KB)")
+        print(f"Saved: {epub_path}  ({size_kb} KB, {n_images} image(s))")
     else:
         html, final_url = response.text, response.url
         print("Extracting article content...")

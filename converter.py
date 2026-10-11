@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import traceback
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
@@ -162,6 +163,29 @@ def save_pdf(response, output_path=None):
     pdf_path = Path(output_path) if output_path else Path(pdf_filename(response))
     pdf_path.write_bytes(response.content)
     return pdf_path
+
+
+def convert_pdf(response, output_path=None):
+    """Turn a PDF response into a reflowable EPUB. Returns (title, path, n_images).
+
+    Falls back to saving the original PDF if conversion fails, so the user
+    still gets something readable on the Kobo.
+    """
+    # Imported here: pdf_epub imports this module for shared helpers.
+    from pdf_epub import pdf_to_epub
+
+    stem = Path(pdf_filename(response)).stem
+    try:
+        epub_path = Path(output_path) if output_path else Path(stem + ".epub")
+        title, n_images = pdf_to_epub(response.content, stem, epub_path, source_url=response.url)
+        if not output_path:
+            renamed = epub_path.with_name(sanitize_filename(title) + ".epub")
+            epub_path = epub_path.replace(renamed)
+        return title, epub_path, n_images
+    except Exception:
+        traceback.print_exc()
+        pdf_path = save_pdf(response, Path(output_path).with_suffix(".pdf") if output_path else None)
+        return pdf_path.stem, pdf_path, 0
 
 
 # ---------------------------------------------------------------------------
@@ -592,16 +616,15 @@ def upload_to_drive(service, file_path, folder_id=None):
 # ---------------------------------------------------------------------------
 
 def convert_and_upload(url, folder_id=None, output_path=None, credentials_path=None):
-    """Fetch URL, create EPUB (or pass a PDF through), upload to Drive.
-
-    Returns dict with job details.
-    """
+    """Fetch URL, create EPUB, upload to Drive. Returns dict with job details."""
     response, session = fetch_response(url)
+    return convert_response_and_upload(response, session, folder_id, output_path, credentials_path)
 
+
+def convert_response_and_upload(response, session, folder_id=None, output_path=None, credentials_path=None):
+    """Like convert_and_upload, for a page that has already been fetched."""
     if is_pdf(response):
-        out_path = save_pdf(response, output_path)
-        title = out_path.stem
-        n_images = 0
+        title, out_path, n_images = convert_pdf(response, output_path)
     else:
         html, final_url = response.text, response.url
         title, content_html = extract_content(html, final_url)

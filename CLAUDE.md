@@ -32,6 +32,12 @@ python make_epub.py "Title" content.md
 `make_epub.py` prints the output path. It handles markdown, plain text,
 and HTML (uses readability if available, otherwise strips tags).
 
+**From a PDF (reflowable EPUB with images, diagrams and tables):**
+```bash
+python pdf_epub.py manual.pdf             # writes manual.epub
+```
+PDF URLs given to `send_to_kobo.py` (or the web app) are converted the same way.
+
 **From a URL (full fetch + image extraction):**
 ```bash
 python send_to_kobo.py https://example.com/article --no-upload
@@ -85,5 +91,6 @@ a single EPUB with sections per source or topic.
 | `make_epub.py` | EPUB from any title + content file. No deps needed. |
 | `export_conversation.py` | EPUB from a Claude Code session JSONL file. |
 | `send_to_kobo.py` | CLI: fetch URL → EPUB → Drive (requires OAuth setup). |
+| `pdf_epub.py` | PDF → reflowable EPUB (text, headings, images, tables, chapters). |
 | `converter.py` | Shared library used by `send_to_kobo.py` and `app.py`. |
 | `app.py` | Flask web server for iOS Share Sheet workflow. |

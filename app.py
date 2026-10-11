@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+import traceback
 from functools import wraps
 from pathlib import Path
 
@@ -193,10 +195,42 @@ def convert_endpoint():
     )
 
     try:
-        result = converter.convert_and_upload(url, folder_id=folder_id)
+        response, http_session = converter.fetch_response(url)
+        if converter.is_pdf(response):
+            # Converting a long PDF can take minutes on a small server, longer
+            # than the Shortcut (or gunicorn) will wait, so do it in the background.
+            name = converter.pdf_filename(response)
+            threading.Thread(
+                target=_convert_in_background,
+                args=(response, http_session, folder_id, name),
+                daemon=True,
+            ).start()
+            return jsonify({
+                "ok": True,
+                "title": f"{name} — converting to EPUB, it will reach your Kobo folder in a few minutes",
+                "background": True,
+            })
+        result = converter.convert_response_and_upload(response, http_session, folder_id=folder_id)
         return jsonify({"ok": True, **result})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+
+
+# Outcome of the most recent background PDF conversions, shown on /status.
+_background_jobs = []
+
+
+def _convert_in_background(response, http_session, folder_id, name):
+    job = {"name": name, "state": "converting"}
+    _background_jobs.insert(0, job)
+    del _background_jobs[10:]
+    try:
+        result = converter.convert_response_and_upload(response, http_session, folder_id=folder_id)
+        job.update(state="done", drive_name=result["drive_name"])
+        print(f"Background PDF conversion done: {result['drive_name']}", flush=True)
+    except Exception as e:
+        traceback.print_exc()
+        job.update(state="failed", error=str(e))
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +309,7 @@ def status():
         "ok": True,
         "authenticated": converter.is_authenticated(),
         "folder_id": config.get("folder_id") or os.environ.get("DRIVE_FOLDER_ID"),
+        "recent_pdf_jobs": _background_jobs,
     })
 
 
